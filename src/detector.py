@@ -1,4 +1,4 @@
-st"""
+"""
 ExamGuard - Precision Dual-Head Ensemble YOLO Detection Engine v3.1
 ==================================================================
 Key Principles:

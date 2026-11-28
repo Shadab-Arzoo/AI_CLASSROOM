@@ -3,22 +3,49 @@ ExamGuard - AI-Based Exam Environment Monitoring System
 Configuration & Master Settings
 """
 
+import os
+import sys
 from pathlib import Path
 
-# Base Paths
-BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
-MODELS_DIR = BASE_DIR / "models"
-VIDEOS_DIR = BASE_DIR / "videos"
-EVIDENCE_DIR = DATA_DIR / "alerts_evidence"
-RUNS_DIR = BASE_DIR / "runs"
-DB_PATH = BASE_DIR / "examguard.db"
 
-# Ensure runtime directories exist
+def _get_resource_dir() -> Path:
+    """Returns read-only application resource root (handles PyInstaller frozen builds)."""
+    env_dir = os.environ.get("EXAMGUARD_RESOURCE_DIR")
+    if env_dir:
+        return Path(env_dir)
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS)
+    return Path(__file__).resolve().parent.parent
+
+
+def _get_app_data_dir(resource_dir: Path) -> Path:
+    """Returns writable directory for DB, evidence snapshots, uploads, and runs."""
+    env_dir = os.environ.get("EXAMGUARD_DATA_DIR")
+    if env_dir:
+        return Path(env_dir)
+    if getattr(sys, "frozen", False):
+        return Path.home() / ".examguard"
+    return resource_dir
+
+
+# Base Paths
+BASE_DIR = _get_resource_dir()
+APP_DATA_DIR = _get_app_data_dir(BASE_DIR)
+
+DATA_DIR = APP_DATA_DIR / "data"
+MODELS_DIR = BASE_DIR / "models"
+FRONTEND_DIR = BASE_DIR / "frontend"
+VIDEOS_DIR = APP_DATA_DIR / "videos"
+EVIDENCE_DIR = DATA_DIR / "alerts_evidence"
+RUNS_DIR = APP_DATA_DIR / "runs"
+DB_PATH = APP_DATA_DIR / "examguard.db"
+
+# Ensure writable runtime directories exist
 EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
-MODELS_DIR.mkdir(parents=True, exist_ok=True)
 VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
 RUNS_DIR.mkdir(parents=True, exist_ok=True)
+if not getattr(sys, "frozen", False):
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
 
 # Default Model Paths
 DEFAULT_CUSTOM_MODEL = MODELS_DIR / "trained" / "best.pt"

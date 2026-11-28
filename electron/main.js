@@ -8,6 +8,7 @@
  */
 
 const { app, BrowserWindow, dialog, Notification } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
@@ -15,6 +16,11 @@ const { autoUpdater } = require('electron-updater');
 
 let mainWindow = null;
 let pythonProcess = null;
+let isQuitting = false;
+let backendStartError = null;
+let backendExitedEarly = false;
+let recentStderr = [];
+
 const BACKEND_PORT = 8000;
 const BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}`;
 
@@ -23,52 +29,107 @@ autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = true;
 
 /**
- * Finds the Python interpreter executable.
+ * Resolves the backend launch target (bundled standalone binary in packaged builds,
+ * or local Python + run.py in development mode).
  */
-function getPythonPath() {
+function getBackendLaunchConfig() {
+    if (app.isPackaged) {
+        const exeName = process.platform === 'win32' ? 'examguard-backend.exe' : 'examguard-backend';
+        const backendDir = path.join(process.resourcesPath, 'backend');
+        const bundledExe = path.join(backendDir, exeName);
+        return {
+            command: bundledExe,
+            args: ['--no-browser'],
+            cwd: backendDir,
+            isBundled: true
+        };
+    }
+
     const rootDir = path.join(__dirname, '..');
     const venvPython = path.join(rootDir, 'venv', 'bin', 'python');
     const venvWindows = path.join(rootDir, 'venv', 'Scripts', 'python.exe');
 
-    const fs = require('fs');
-    if (fs.existsSync(venvPython)) return venvPython;
-    if (fs.existsSync(venvWindows)) return venvWindows;
+    let pythonExe = process.platform === 'win32' ? 'python' : 'python3';
+    if (fs.existsSync(venvPython)) {
+        pythonExe = venvPython;
+    } else if (fs.existsSync(venvWindows)) {
+        pythonExe = venvWindows;
+    }
 
-    return process.platform === 'win32' ? 'python' : 'python3';
+    return {
+        command: pythonExe,
+        args: [path.join(rootDir, 'run.py'), '--no-browser'],
+        cwd: rootDir,
+        isBundled: false
+    };
 }
 
 /**
- * Spawns the Python FastAPI / YOLO engine as a background child process.
+ * Spawns the ExamGuard AI backend as a background child process.
  */
 function startPythonBackend() {
-    const rootDir = path.join(__dirname, '..');
-    const pythonExe = getPythonPath();
-    const scriptPath = path.join(rootDir, 'run.py');
+    const launch = getBackendLaunchConfig();
+    backendStartError = null;
+    backendExitedEarly = false;
+    recentStderr = [];
 
-    console.log(`[ExamGuard Desktop] Spawning Python backend via: ${pythonExe}`);
-    console.log(`[ExamGuard Desktop] Script: ${scriptPath}`);
+    console.log(`[ExamGuard Desktop] Spawning backend via: ${launch.command}`);
+    console.log(`[ExamGuard Desktop] Args: ${launch.args.join(' ')}`);
 
-    pythonProcess = spawn(pythonExe, [scriptPath, '--no-browser'], {
-        cwd: rootDir,
-        env: {
-            ...process.env,
-            PYTHONUNBUFFERED: '1'
-        },
+    if (launch.isBundled && !fs.existsSync(launch.command)) {
+        backendStartError = `Bundled AI backend executable was not found at:\n${launch.command}`;
+        console.error(`[ExamGuard Desktop] ${backendStartError}`);
+        return;
+    }
+
+    const env = {
+        ...process.env,
+        PYTHONUNBUFFERED: '1',
+        EXAMGUARD_HOST: '127.0.0.1',
+        EXAMGUARD_PORT: String(BACKEND_PORT)
+    };
+
+    if (app.isPackaged) {
+        env.EXAMGUARD_DATA_DIR = app.getPath('userData');
+    }
+
+    pythonProcess = spawn(launch.command, launch.args, {
+        cwd: launch.cwd,
+        env,
+        windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe']
+    });
+
+    pythonProcess.on('error', (err) => {
+        console.error('[ExamGuard Desktop] Failed to spawn backend process:', err);
+        backendStartError = launch.isBundled
+            ? `Failed to start bundled AI backend (${err.code || err.message}).`
+            : `Failed to start Python backend (${err.code || err.message}). Ensure Python and dependencies are installed for dev mode.`;
+        pythonProcess = null;
     });
 
     pythonProcess.stdout.on('data', (data) => {
         const text = data.toString().trim();
-        if (text) console.log(`[Python] ${text}`);
+        if (text) console.log(`[Backend] ${text}`);
     });
 
     pythonProcess.stderr.on('data', (data) => {
         const text = data.toString().trim();
-        if (text) console.error(`[Python Err] ${text}`);
+        if (text) {
+            console.error(`[Backend Err] ${text}`);
+            recentStderr.push(text);
+            if (recentStderr.length > 20) recentStderr.shift();
+        }
     });
 
     pythonProcess.on('close', (code) => {
-        console.log(`[ExamGuard Desktop] Python backend exited with code ${code}`);
+        console.log(`[ExamGuard Desktop] Backend exited with code ${code}`);
+        if (!isQuitting) {
+            backendExitedEarly = true;
+            if (!backendStartError && code !== 0) {
+                backendStartError = `Backend process exited unexpectedly with code ${code}.`;
+            }
+        }
         pythonProcess = null;
     });
 }
@@ -76,12 +137,26 @@ function startPythonBackend() {
 /**
  * Polls the Python backend until it responds 200 OK.
  */
-function waitForBackend(callback, retries = 30) {
+function waitForBackend(callback, retries = 90) {
+    if (backendStartError || backendExitedEarly) {
+        const stderrDetails = recentStderr.length > 0
+            ? `\n\nDetails:\n${recentStderr.slice(-6).join('\n')}`
+            : '';
+        dialog.showErrorBox(
+            'Backend Startup Error',
+            `${backendStartError || 'The ExamGuard AI engine stopped before becoming ready.'}${stderrDetails}`
+        );
+        app.quit();
+        return;
+    }
+
     if (retries <= 0) {
         dialog.showErrorBox(
             'Backend Startup Error',
-            'Failed to connect to the ExamGuard AI engine. Please ensure Python dependencies are installed.'
+            'Timed out waiting for the ExamGuard AI engine to start.'
         );
+        cleanupPythonBackend();
+        app.quit();
         return;
     }
 
@@ -90,10 +165,10 @@ function waitForBackend(callback, retries = 30) {
             console.log('[ExamGuard Desktop] Backend is ready!');
             callback();
         } else {
-            setTimeout(() => waitForBackend(callback, retries - 1), 600);
+            setTimeout(() => waitForBackend(callback, retries - 1), 500);
         }
     }).on('error', () => {
-        setTimeout(() => waitForBackend(callback, retries - 1), 600);
+        setTimeout(() => waitForBackend(callback, retries - 1), 500);
     });
 }
 
@@ -199,22 +274,28 @@ function setupAutoUpdater() {
  * Gracefully shuts down the Python backend child process.
  */
 function cleanupPythonBackend() {
-    if (pythonProcess) {
+    isQuitting = true;
+    const proc = pythonProcess;
+    pythonProcess = null;
+    if (proc) {
         console.log('[ExamGuard Desktop] Terminating Python backend...');
         try {
             if (process.platform === 'win32') {
-                spawn('taskkill', ['/pid', pythonProcess.pid, '/f', '/t']);
+                if (proc.pid) {
+                    spawn('taskkill', ['/pid', String(proc.pid), '/f', '/t'], { windowsHide: true });
+                }
             } else {
-                pythonProcess.kill('SIGINT');
+                proc.kill('SIGINT');
                 // Force kill if not dead after 2s
                 setTimeout(() => {
-                    if (pythonProcess) pythonProcess.kill('SIGKILL');
+                    try {
+                        if (!proc.killed) proc.kill('SIGKILL');
+                    } catch (_) {}
                 }, 2000);
             }
         } catch (e) {
             console.error('[ExamGuard Desktop] Error killing Python process:', e);
         }
-        pythonProcess = null;
     }
 }
 

@@ -23,6 +23,8 @@ data/alerts_evidence/*.jpg
 node_modules/
 dist/
 release/
+build/
+backend-dist/
 
 # Large Datasets (Keep raw data local)
 data/raw/

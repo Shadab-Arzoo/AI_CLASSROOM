@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse, FileResponse, JSO
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from src.config import EVIDENCE_DIR, VIDEOS_DIR, BASE_DIR
+from src.config import EVIDENCE_DIR, VIDEOS_DIR, FRONTEND_DIR
 from src.database import db
 from src.detector import Detector
 from src.tracker import ObjectTracker
@@ -300,7 +300,7 @@ async def upload_video(file: UploadFile = File(...)):
 @app.get("/", response_class=HTMLResponse)
 def serve_dashboard():
     """Serves the complete single-page interactive Invigilator Dashboard."""
-    dashboard_path = BASE_DIR / "frontend" / "index.html"
+    dashboard_path = FRONTEND_DIR / "index.html"
     if dashboard_path.exists():
         with open(dashboard_path, "r", encoding="utf-8") as f:
             return f.read()

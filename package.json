@@ -14,6 +14,7 @@
   },
   "scripts": {
     "start": "electron electron/main.js",
+    "build:backend": "pyinstaller examguard-backend.spec --distpath backend-dist --workpath build/pyinstaller --noconfirm",
     "build:all": "electron-builder -mwl",
     "build:linux": "electron-builder --linux",
     "build:win": "electron-builder --win",
@@ -35,12 +36,16 @@
     ],
     "files": [
       "electron/**/*",
-      "frontend/**/*",
-      "src/**/*",
-      "models/**/*",
-      "run.py",
-      "requirements.txt",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "backend-dist/examguard-backend",
+        "to": "backend",
+        "filter": [
+          "**/*"
+        ]
+      }
     ],
     "linux": {
       "maintainer": "Shadab Arzoo <shadabarzoo@users.noreply.github.com>",
